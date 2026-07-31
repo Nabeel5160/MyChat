@@ -1,0 +1,34 @@
+# Temporary LAN coturn for QuickChat call testing (Windows Docker Desktop friendly).
+# Usage from quickchat/:
+#   docker compose -f docker-compose.coturn.yml up -d
+# API env (Development):
+#   Turn__Urls=turn:192.168.100.12:3478
+#   Turn__UrlsTcp=turn:192.168.100.12:3478?transport=tcp
+#   Turn__Username=quickchat
+#   Turn__Credential=quickchat-lan-turn
+
+services:
+  coturn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49160-49200:49160-49200/udp"
+    environment:
+      DETECT_EXTERNAL_IP: "yes"
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --fingerprint
+      - --lt-cred-mech
+      - --user=quickchat:quickchat-lan-turn
+      - --realm=quickchat.local
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --external-ip=192.168.100.12
+      - --relay-ip=0.0.0.0
+      - --min-port=49160
+      - --max-port=49200

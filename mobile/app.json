@@ -1,0 +1,130 @@
+{
+  "expo": {
+    "name": "DailyChat",
+    "slug": "chatapp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/images/icon.png",
+    "splash": {
+      "image": "./assets/images/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B6B5F"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.quickchat.app",
+      "infoPlist": {
+        "CFBundleDisplayName": "DailyChat",
+        "NSCameraUsageDescription": "Allow DailyChat to use your camera for video calls.",
+        "NSMicrophoneUsageDescription": "Allow DailyChat to use your microphone for voice and video calls.",
+        "UIBackgroundModes": [
+          "audio",
+          "voip",
+          "remote-notification"
+        ]
+      }
+    },
+    "android": {
+      "package": "com.quickchat.app",
+      "label": "DailyChat",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "backgroundColor": "#0B6B5F"
+      },
+      "softwareKeyboardLayoutMode": "pan",
+      "minSdkVersion": 24,
+      "permissions": [
+        "RECORD_AUDIO",
+        "CAMERA",
+        "MODIFY_AUDIO_SETTINGS",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "POST_NOTIFICATIONS",
+        "BLUETOOTH",
+        "BLUETOOTH_CONNECT",
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "VIBRATE",
+        "WAKE_LOCK",
+        "USE_FULL_SCREEN_INTENT",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_PHONE_CALL"
+      ],
+      "useNextNotificationsApi": true
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": ["arm64-v8a"],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "extraMavenRepos": [
+              "../../node_modules/@notifee/react-native/android/libs"
+            ],
+            "extraProguardRules": "-keep class org.webrtc.** { *; }\n-keep class com.oney.WebRTCModule.** { *; }\n-keep class com.zxcpoiu.incallmanager.** { *; }\n-keep class io.invertase.notifee.** { *; }\n-dontwarn org.webrtc.**\n-dontwarn com.oney.WebRTCModule.**"
+          }
+        }
+      ],
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "Allow DailyChat to use your camera for video calls.",
+          "microphonePermission": "Allow DailyChat to use your microphone for calls."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow DailyChat to access your photos to send images."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow DailyChat to record voice notes."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "sounds": [],
+          "mode": "production"
+        }
+      ],
+      "expo-task-manager",
+      "expo-font",
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0B6B5F",
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 200
+        }
+      ]
+    ],
+    "web": {},
+    "updates": {
+      "enabled": false,
+      "checkAutomatically": "NEVER",
+      "fallbackToCacheTimeout": 0
+    },
+    "extra": {
+      "eas": {
+        "projectId": "f5b7b119-008c-4dc0-98ed-7cb264a20b93"
+      }
+    },
+    "owner": "nabeel5160",
+    "notification": {
+      "color": "#0B6B5F"
+    }
+  }
+}

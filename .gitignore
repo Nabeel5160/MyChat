@@ -1,0 +1,28 @@
+# Secrets & local env (Production Loop P1)
+.env
+.env.*
+!.env.example
+**/appsettings.*.local.json
+**/secrets.json
+
+# Local SQLite (Development only — never commit)
+**/quickchat.db
+**/quickchat.db-*
+
+# Uploads / media
+**/wwwroot/uploads/
+**/uploads/
+**/App_Data/media/
+
+# Build
+**/bin/
+**/obj/
+**/node_modules/
+.expo/
+*.user
+*.suo
+
+# Metro logs
+mobile/metro-*.log
+*.log
+

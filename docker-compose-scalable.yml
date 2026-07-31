@@ -1,0 +1,339 @@
+version: '3.9'
+
+services:
+  # PostgreSQL Primary Database
+  postgres-primary:
+    image: postgres:15-alpine
+    container_name: quickchat-postgres-primary
+    environment:
+      POSTGRES_DB: quickchat
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_REPLICATION_MODE: master
+      POSTGRES_REPLICATION_USER: replicator
+      POSTGRES_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replicator}
+    ports:
+      - \"5432:5432\"
+    volumes:
+      - postgres-primary-data:/var/lib/postgresql/data
+      - ./backend/QuickChat.API/Migrations/AddScalabilityOptimizations.sql:/docker-entrypoint-initdb.d/01-optimizations.sql
+    networks:
+      - quickchat-network
+    healthcheck:
+      test: [\"CMD-SHELL\", \"pg_isready -U postgres\"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL Replica 1
+  postgres-replica-1:
+    image: postgres:15-alpine
+    container_name: quickchat-postgres-replica-1
+    environment:
+      POSTGRES_DB: quickchat
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_REPLICATION_MODE: slave
+      POSTGRES_MASTER_SERVICE: postgres-primary
+      POSTGRES_REPLICATION_USER: replicator
+      POSTGRES_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replicator}
+    ports:
+      - \"5433:5432\"
+    volumes:
+      - postgres-replica-1-data:/var/lib/postgresql/data
+    networks:
+      - quickchat-network
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+
+  # PostgreSQL Replica 2
+  postgres-replica-2:
+    image: postgres:15-alpine
+    container_name: quickchat-postgres-replica-2
+    environment:
+      POSTGRES_DB: quickchat
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_REPLICATION_MODE: slave
+      POSTGRES_MASTER_SERVICE: postgres-primary
+      POSTGRES_REPLICATION_USER: replicator
+      POSTGRES_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replicator}
+    ports:
+      - \"5434:5432\"
+    volumes:
+      - postgres-replica-2-data:/var/lib/postgresql/data
+    networks:
+      - quickchat-network
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+
+  # Redis Cluster Node 1
+  redis-1:
+    image: redis:7-alpine
+    container_name: quickchat-redis-1
+    command: redis-server --port 6379 --cluster-enabled yes --cluster-config-file /data/nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - \"6379:6379\"
+    volumes:
+      - redis-1-data:/data
+    networks:
+      - quickchat-network
+    healthcheck:
+      test: [\"CMD\", \"redis-cli\", \"ping\"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cluster Node 2
+  redis-2:
+    image: redis:7-alpine
+    container_name: quickchat-redis-2
+    command: redis-server --port 6380 --cluster-enabled yes --cluster-config-file /data/nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - \"6380:6380\"
+    volumes:
+      - redis-2-data:/data
+    networks:
+      - quickchat-network
+    depends_on:
+      - redis-1
+
+  # Redis Cluster Node 3
+  redis-3:
+    image: redis:7-alpine
+    container_name: quickchat-redis-3
+    command: redis-server --port 6381 --cluster-enabled yes --cluster-config-file /data/nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - \"6381:6381\"
+    volumes:
+      - redis-3-data:/data
+    networks:
+      - quickchat-network
+    depends_on:
+      - redis-1
+
+  # RabbitMQ Node 1
+  rabbitmq-1:
+    image: rabbitmq:3.12-management-alpine
+    container_name: quickchat-rabbitmq-1
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+      RABBITMQ_DEFAULT_VHOST: /
+      RABBITMQ_ERLANG_COOKIE: secret-cookie
+      RABBITMQ_CLUSTER_PARTITION_HANDLING: autoheal
+    ports:
+      - \"5672:5672\"
+      - \"15672:15672\"
+    volumes:
+      - rabbitmq-1-data:/var/lib/rabbitmq
+    networks:
+      - quickchat-network
+    healthcheck:
+      test: [\"CMD\", \"rabbitmq-diagnostics\", \"ping\"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # RabbitMQ Node 2
+  rabbitmq-2:
+    image: rabbitmq:3.12-management-alpine
+    container_name: quickchat-rabbitmq-2
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+      RABBITMQ_DEFAULT_VHOST: /
+      RABBITMQ_ERLANG_COOKIE: secret-cookie
+      RABBITMQ_CLUSTER_PARTITION_HANDLING: autoheal
+    ports:
+      - \"5673:5672\"
+      - \"15673:15672\"
+    volumes:
+      - rabbitmq-2-data:/var/lib/rabbitmq
+    networks:
+      - quickchat-network
+    depends_on:
+      - rabbitmq-1
+    environment:
+      RABBITMQ_CLUSTER_WITH: rabbitmq-1
+
+  # RabbitMQ Node 3
+  rabbitmq-3:
+    image: rabbitmq:3.12-management-alpine
+    container_name: quickchat-rabbitmq-3
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+      RABBITMQ_DEFAULT_VHOST: /
+      RABBITMQ_ERLANG_COOKIE: secret-cookie
+      RABBITMQ_CLUSTER_PARTITION_HANDLING: autoheal
+    ports:
+      - \"5674:5672\"
+      - \"15674:15672\"
+    volumes:
+      - rabbitmq-3-data:/var/lib/rabbitmq
+    networks:
+      - quickchat-network
+    depends_on:
+      - rabbitmq-1
+    environment:
+      RABBITMQ_CLUSTER_WITH: rabbitmq-1
+
+  # API Server 1
+  api-server-1:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quickchat-api-1
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5001
+      ConnectionStrings__DefaultConnection: Host=postgres-primary;Port=5432;Database=quickchat;Username=postgres;Password=${DB_PASSWORD:-postgres}
+      Redis__ConnectionString: redis-1:6379
+      RabbitMQ__HostName: rabbitmq-1
+      RabbitMQ__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMQ__Password: ${RABBITMQ_PASSWORD:-guest}
+      JwtSettings__SecretKey: ${JWT_SECRET:-your-super-secret-key-min-32-chars-change-this}
+      JwtSettings__Issuer: QuickChatAPI
+      JwtSettings__Audience: QuickChatClient
+    ports:
+      - \"5001:5001\"
+    networks:
+      - quickchat-network
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+      redis-1:
+        condition: service_healthy
+      rabbitmq-1:
+        condition: service_healthy
+    healthcheck:
+      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:5001/health\"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # API Server 2
+  api-server-2:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quickchat-api-2
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5002
+      ConnectionStrings__DefaultConnection: Host=postgres-primary;Port=5432;Database=quickchat;Username=postgres;Password=${DB_PASSWORD:-postgres}
+      Redis__ConnectionString: redis-2:6380
+      RabbitMQ__HostName: rabbitmq-2
+      RabbitMQ__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMQ__Password: ${RABBITMQ_PASSWORD:-guest}
+      JwtSettings__SecretKey: ${JWT_SECRET:-your-super-secret-key-min-32-chars-change-this}
+      JwtSettings__Issuer: QuickChatAPI
+      JwtSettings__Audience: QuickChatClient
+    ports:
+      - \"5002:5002\"
+    networks:
+      - quickchat-network
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+      redis-2:
+        condition: service_healthy
+      rabbitmq-2:
+        condition: service_healthy
+
+  # API Server 3
+  api-server-3:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quickchat-api-3
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5003
+      ConnectionStrings__DefaultConnection: Host=postgres-primary;Port=5432;Database=quickchat;Username=postgres;Password=${DB_PASSWORD:-postgres}
+      Redis__ConnectionString: redis-3:6381
+      RabbitMQ__HostName: rabbitmq-3
+      RabbitMQ__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMQ__Password: ${RABBITMQ_PASSWORD:-guest}
+      JwtSettings__SecretKey: ${JWT_SECRET:-your-super-secret-key-min-32-chars-change-this}
+      JwtSettings__Issuer: QuickChatAPI
+      JwtSettings__Audience: QuickChatClient
+    ports:
+      - \"5003:5003\"
+    networks:
+      - quickchat-network
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+      redis-3:
+        condition: service_healthy
+      rabbitmq-3:
+        condition: service_healthy
+
+  # Nginx Load Balancer
+  nginx:
+    image: nginx:alpine
+    container_name: quickchat-nginx
+    ports:
+      - \"80:80\"
+      - \"443:443\"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    networks:
+      - quickchat-network
+    depends_on:
+      - api-server-1
+      - api-server-2
+      - api-server-3
+
+  # Prometheus for Monitoring
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: quickchat-prometheus
+    ports:
+      - \"9090:9090\"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - quickchat-network
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+
+  # Grafana for Visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: quickchat-grafana
+    ports:
+      - \"3000:3000\"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - grafana-data:/var/lib/grafana
+    networks:
+      - quickchat-network
+    depends_on:
+      - prometheus
+
+networks:
+  quickchat-network:
+    driver: bridge
+
+volumes:
+  postgres-primary-data:
+  postgres-replica-1-data:
+  postgres-replica-2-data:
+  redis-1-data:
+  redis-2-data:
+  redis-3-data:
+  rabbitmq-1-data:
+  rabbitmq-2-data:
+  rabbitmq-3-data:
+  prometheus-data:
+  grafana-data:
+

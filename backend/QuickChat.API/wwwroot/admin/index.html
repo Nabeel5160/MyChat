@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DailyChat Diagnostics</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="login" class="login-panel hidden">
+    <div class="login-card">
+      <h1>DailyChat Diagnostics</h1>
+      <p>Enter the admin API key (<code>X-Admin-Key</code>).</p>
+      <input id="adminKeyInput" type="password" placeholder="Admin API key" autocomplete="off" />
+      <button id="loginBtn" type="button">Open dashboard</button>
+      <p id="loginError" class="error"></p>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="top">
+      <div>
+        <h1>Diagnostics</h1>
+        <p class="sub">Process &amp; error logs by module</p>
+      </div>
+      <div class="top-actions">
+        <button id="refreshBtn" type="button">Refresh</button>
+        <button id="logoutBtn" type="button" class="ghost">Logout</button>
+      </div>
+    </header>
+
+    <section id="cards" class="cards"></section>
+
+    <section class="filters">
+      <div class="tabs" id="moduleTabs"></div>
+      <div class="filter-row">
+        <select id="levelFilter">
+          <option value="">All levels</option>
+          <option value="error">Errors</option>
+          <option value="process">Process</option>
+        </select>
+        <input id="searchInput" type="search" placeholder="Search event, user, device…" />
+        <input id="userIdInput" type="text" placeholder="User ID (optional)" />
+        <button id="applyFilters" type="button">Apply</button>
+      </div>
+      <p id="statusLine" class="status"></p>
+    </section>
+
+    <section class="grid-wrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Time (UTC)</th>
+            <th>Module</th>
+            <th>Level</th>
+            <th>Event</th>
+            <th>User</th>
+            <th>Source</th>
+            <th>Conversation</th>
+            <th>Call</th>
+          </tr>
+        </thead>
+        <tbody id="gridBody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <aside id="drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <h2>Event detail</h2>
+      <button id="closeDrawer" type="button" class="ghost">Close</button>
+    </div>
+    <pre id="drawerBody"></pre>
+  </aside>
+  <div id="drawerBackdrop" class="backdrop hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
