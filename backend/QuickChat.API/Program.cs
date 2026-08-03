@@ -9,6 +9,9 @@ using QuickChat.API.Data;
 using QuickChat.API.Services;
 using QuickChat.API.Hubs;
 
+// Local secrets: load .env into process env before configuration is built.
+LoadDotEnv(Path.Combine(Directory.GetCurrentDirectory(), ".env"));
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Behind nginx/Caddy/cloud LB: trust X-Forwarded-Proto so HTTPS + WSS negotiate correctly.
@@ -221,8 +224,8 @@ builder.Services.AddHostedService<StatusExpiryWorker>();
         {
             throw new InvalidOperationException(
                 "Calls:RequireTurn is enabled but no credentialed TURN server is configured. " +
-                "Set Turn__Urls (e.g. turn:turn.example.com:3478), Turn__Username, Turn__Credential " +
-                "(or IceServers__N__Urls/Username/Credential). See OPS_TURN.md. " +
+                "Set Turn__Cloudflare__KeyId + Turn__Cloudflare__ApiToken (preferred), " +
+                "or Turn__Urls / Turn__Username / Turn__Credential (or IceServers__N__*). " +
                 "For local LAN-only testing set Calls__RequireTurn=false (Development default).");
         }
     }
@@ -599,3 +602,29 @@ app.MapGet("/health/ready", async (IHealthProbe probe) =>
 });
 
 app.Run();
+
+/// <summary>
+/// Minimal .env loader (KEY=VALUE). Does not override variables already set in the process.
+/// Used for local secrets such as Turn__Cloudflare__ApiToken.
+/// </summary>
+static void LoadDotEnv(string path)
+{
+    if (!File.Exists(path)) return;
+    foreach (var raw in File.ReadAllLines(path))
+    {
+        var line = raw.Trim();
+        if (line.Length == 0 || line.StartsWith('#')) continue;
+        var eq = line.IndexOf('=');
+        if (eq <= 0) continue;
+        var key = line[..eq].Trim();
+        var value = line[(eq + 1)..].Trim();
+        if (value.Length >= 2 &&
+            ((value.StartsWith('"') && value.EndsWith('"')) ||
+             (value.StartsWith('\'') && value.EndsWith('\''))))
+        {
+            value = value[1..^1];
+        }
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(key)))
+            Environment.SetEnvironmentVariable(key, value);
+    }
+}

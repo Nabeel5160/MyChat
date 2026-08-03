@@ -5,6 +5,12 @@
 **/appsettings.*.local.json
 **/secrets.json
 
+# Firebase Admin / FCM V1 private keys (never commit)
+**-firebase-adminsdk-*.json
+**/firebase-adminsdk*.json
+**/fcm-service-account*.json
+mobile/fcm-service-account.json
+
 # Local SQLite (Development only — never commit)
 **/quickchat.db
 **/quickchat.db-*
@@ -25,4 +31,7 @@
 # Metro logs
 mobile/metro-*.log
 *.log
+
+# Local QA run outputs
+scripts/qa-results/
 

@@ -108,17 +108,22 @@ const ChatTabs = () => {
   );
 };
 
-/** Minimum branded splash / BootLoader visibility (1.5–2s). */
-const MIN_BOOT_MS = 1600;
+/**
+ * Splash floor exists only so the brand animation isn't a flicker in dev.
+ * In release the app should appear as soon as it is genuinely ready.
+ */
+const MIN_BOOT_MS = __DEV__ ? 600 : 0;
 
 const App = () => {
-  const { token, restoreToken } = useAuthStore();
+  const token = useAuthStore((s) => s.token);
+  const restoreToken = useAuthStore((s) => s.restoreToken);
   const phase = useCallStore((s) => s.phase);
   const bindSignaling = useCallStore((s) => s.bindSignaling);
   const handleIncoming = useCallStore((s) => s.handleIncoming);
   const [initializing, setInitializing] = useState(true);
-  const [minBootElapsed, setMinBootElapsed] = useState(false);
+  const [minBootElapsed, setMinBootElapsed] = useState(MIN_BOOT_MS === 0);
   const bootStartedAt = useRef(Date.now());
+  const stopPushRegistration = useRef<(() => void) | null>(null);
   const navRef = useRef<NavigationContainerRef<any>>(null);
 
   const [fontsLoaded] = useFonts({
@@ -129,6 +134,7 @@ const App = () => {
   });
 
   useEffect(() => {
+    if (MIN_BOOT_MS === 0) return;
     const remaining = Math.max(0, MIN_BOOT_MS - (Date.now() - bootStartedAt.current));
     const t = setTimeout(() => setMinBootElapsed(true), remaining);
     return () => clearTimeout(t);
@@ -140,16 +146,15 @@ const App = () => {
         await restoreToken();
         const authToken = useAuthStore.getState().token;
         if (authToken) {
-          try {
-            await wsService.connect();
-          } catch {
+          // Not awaited: the hub connecting is not a precondition for first paint.
+          wsService.connect().catch(() => {
             /* offline is fine at startup */
-          }
+          });
           if (!isExpoGo()) {
             try {
               // eslint-disable-next-line @typescript-eslint/no-require-imports
-              const { registerForPushNotificationsAsync } = require('./src/services/notifications');
-              registerForPushNotificationsAsync().catch(() => {});
+              const { startPushRegistrationLoop } = require('./src/services/notifications');
+              stopPushRegistration.current = startPushRegistrationLoop();
             } catch {
               /* push optional */
             }
@@ -162,6 +167,10 @@ const App = () => {
       }
     };
     bootstrap();
+    return () => {
+      stopPushRegistration.current?.();
+      stopPushRegistration.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -179,10 +188,13 @@ const App = () => {
         } catch {
           /* offline */
         }
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { isNotifeeNativeAvailable } = require('./src/services/notifeeOptional');
         callProcessLog('boot_call_diagnostics', {
           webrtcOk,
           hasTurn,
           expoGo: isExpoGo(),
+          notifee: isNotifeeNativeAvailable(),
         });
       } catch {
         /* ignore */
@@ -191,9 +203,12 @@ const App = () => {
     return unbind;
   }, [token]);
 
-  // Global delivery/read receipts so ticks update even if ChatScreen listeners remount.
+  // Single global ingest point for inbound messages, delivery and read receipts.
+  // Screens read from the store instead of subscribing to the hub themselves,
+  // so a message is never decrypted or applied twice.
   useEffect(() => {
     if (!token) return;
+    let offMessage: (() => void) | undefined;
     let offDelivered: (() => void) | undefined;
     let offRead: (() => void) | undefined;
     let offMembership: (() => void) | undefined;
@@ -202,6 +217,33 @@ const App = () => {
       try {
         await wsService.connect();
         if (cancelled) return;
+        offMessage = wsService.onMessage((raw) => {
+          const conversationId = String(raw.conversationId || raw.ConversationId || '');
+          if (!conversationId) return;
+          useMessagingStore.getState().addMessageToConversation(conversationId, {
+            id: String(raw.id || raw.Id),
+            conversationId,
+            senderId: String(raw.senderId || raw.SenderId),
+            receiverId:
+              raw.receiverId || raw.ReceiverId
+                ? String(raw.receiverId || raw.ReceiverId)
+                : undefined,
+            content: raw.content || raw.Content || '',
+            isEncrypted: !!(raw.isEncrypted ?? raw.IsEncrypted),
+            senderDeviceId: raw.senderDeviceId || raw.SenderDeviceId,
+            status: raw.status || raw.Status || 'Sent',
+            createdAt: raw.createdAt || raw.CreatedAt,
+            mediaType: raw.mediaType || raw.MediaType,
+            mediaUrl: raw.mediaUrl || raw.MediaUrl,
+            mimeType: raw.mimeType || raw.MimeType,
+            fileName: raw.fileName || raw.FileName,
+            durationMs: raw.durationMs || raw.DurationMs,
+            replyToMessageId: raw.replyToMessageId || raw.ReplyToMessageId,
+            replyTo: raw.replyTo || raw.ReplyTo,
+            senderName: raw.senderName || raw.SenderName,
+            isDeleted: raw.isDeleted || raw.IsDeleted,
+          });
+        });
         offDelivered = wsService.onMessageDelivered(({ messageId }) => {
           useMessagingStore.getState().updateMessageStatus(messageId, 'Delivered');
         });
@@ -222,6 +264,7 @@ const App = () => {
     })();
     return () => {
       cancelled = true;
+      offMessage?.();
       offDelivered?.();
       offRead?.();
       offMembership?.();

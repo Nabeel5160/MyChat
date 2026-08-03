@@ -46,6 +46,7 @@ export function getNotifee(): any | null {
     cached = Object.assign(api, {
       AndroidImportance: mod.AndroidImportance ?? api.AndroidImportance,
       AndroidCategory: mod.AndroidCategory ?? api.AndroidCategory,
+      AndroidVisibility: mod.AndroidVisibility ?? api.AndroidVisibility,
       EventType: mod.EventType ?? api.EventType,
     });
     return cached;
@@ -57,15 +58,53 @@ export function getNotifee(): any | null {
   }
 }
 
-/** Register Android background handler; no-op when notifee is absent. */
+/**
+ * Register Android background handler; no-op when notifee is absent.
+ *
+ * Runs in headless JS, so everything is lazily required — the React tree and
+ * stores do not exist here.
+ */
 export function registerNotifeeBackgroundHandler(): void {
   if (Platform.OS !== 'android') return;
   const notifee = getNotifee();
   if (!notifee?.onBackgroundEvent) return;
   try {
-    notifee.onBackgroundEvent(async ({ type, detail }: { type: unknown; detail: unknown }) => {
-      void type;
-      void detail;
+    notifee.onBackgroundEvent(async ({ type, detail }: any) => {
+      try {
+        const EventType = notifee.EventType;
+        const actionPress = EventType?.ACTION_PRESS ?? 2;
+        const dismissed = EventType?.DISMISSED ?? 0;
+        const callId = detail?.notification?.data?.callId;
+        if (!callId) return;
+
+        if (type === actionPress && detail?.pressAction?.id === 'decline') {
+          try {
+            await notifee.cancelNotification(`call-${callId}`);
+          } catch {
+            /* ignore */
+          }
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { apiService } = require('./api');
+            await apiService.rejectCall(String(callId));
+          } catch (e) {
+            console.warn('[notifee] background decline failed:', e);
+          }
+          return;
+        }
+
+        if (type === dismissed) {
+          try {
+            await notifee.cancelNotification(`call-${callId}`);
+          } catch {
+            /* ignore */
+          }
+        }
+        // Accept / press: launchActivity opens the app, which resolves the call
+        // through getInitialNotificationData on cold start.
+      } catch (e) {
+        console.warn('[notifee] background event handler failed:', e);
+      }
     });
   } catch (e) {
     console.warn('[notifee] onBackgroundEvent registration failed:', e);

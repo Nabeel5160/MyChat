@@ -4,6 +4,7 @@ import { apiService } from './api';
 import { isExpoGo as runningInExpoGo } from './expoGo';
 import { getNotifee } from './notifeeOptional';
 import { getLocalDeviceId } from '../crypto';
+import { pushProcessLog, pushErrorLog } from '../crypto/pushProcessLog';
 
 const isExpoGo = runningInExpoGo();
 
@@ -177,8 +178,19 @@ export async function displayIncomingCallFullScreen(data: NotificationNavData): 
         channelId: 'calls',
         importance,
         category,
+        visibility: notifee.AndroidVisibility?.PUBLIC ?? 1,
         pressAction: { id: 'default', launchActivity: 'default' },
         fullScreenAction: { id: 'default', launchActivity: 'default' },
+        actions: [
+          {
+            title: 'Decline',
+            pressAction: { id: 'decline' },
+          },
+          {
+            title: 'Accept',
+            pressAction: { id: 'accept', launchActivity: 'default' },
+          },
+        ],
         ongoing: true,
         autoCancel: false,
         loopSound: true,
@@ -204,15 +216,24 @@ export async function cancelIncomingCallNotification(callId?: string): Promise<v
 }
 
 export async function registerForPushNotificationsAsync(): Promise<string | null> {
-  if (isExpoGo) return null;
+  if (isExpoGo) {
+    pushErrorLog('register_skipped', { reason: 'expo_go' });
+    return null;
+  }
 
   const NotificationsApi = getNotifications();
-  if (!NotificationsApi) return null;
+  if (!NotificationsApi) {
+    pushErrorLog('register_skipped', { reason: 'expo_notifications_unavailable' });
+    return null;
+  }
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Device = require('expo-device');
-    if (!Device.isDevice) return null;
+    if (!Device.isDevice) {
+      pushProcessLog('register_skipped', { reason: 'simulator' });
+      return null;
+    }
 
     const { status: existing } = await NotificationsApi.getPermissionsAsync();
     let finalStatus = existing;
@@ -220,7 +241,10 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       const { status } = await NotificationsApi.requestPermissionsAsync();
       finalStatus = status;
     }
-    if (finalStatus !== 'granted') return null;
+    if (finalStatus !== 'granted') {
+      pushErrorLog('permission_denied', { status: finalStatus });
+      return null;
+    }
 
     await ensureAndroidChannels(NotificationsApi);
 
@@ -241,27 +265,108 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       Constants.expoConfig?.extra?.eas?.projectId ??
       Constants.easConfig?.projectId;
 
-    const token = (
-      await NotificationsApi.getExpoPushTokenAsync(
-        projectId ? { projectId } : undefined
-      )
-    ).data;
-    if (token) {
-      const clientDeviceId = await getLocalDeviceId();
+    let token: string | null = null;
+    try {
+      token = (
+        await NotificationsApi.getExpoPushTokenAsync(
+          projectId ? { projectId } : undefined
+        )
+      ).data;
+    } catch (e: any) {
+      const message = e?.message || String(e);
+      const firebaseNotInit =
+        /FirebaseApp is not initialized/i.test(message) ||
+        /google-services/i.test(message) ||
+        /fcm-credentials/i.test(message);
+      // Avoid LogBox spam for the known “old native binary / wrong package” case.
+      // The fix is installing a build that includes google-services.json for this app id.
+      if (firebaseNotInit) {
+        pushProcessLog('expo_token_needs_native_rebuild', {
+          platform: Platform.OS,
+          hasProjectId: !!projectId,
+          hint:
+            'Install the latest EAS development APK (package com.quickchat.app) that includes google-services.json.',
+          message: message.slice(0, 240),
+        });
+      } else {
+        pushErrorLog('expo_token_failed', {
+          message,
+          platform: Platform.OS,
+          hasProjectId: !!projectId,
+        });
+      }
+      return null;
+    }
+
+    if (!token) {
+      pushErrorLog('expo_token_empty', { hasProjectId: !!projectId });
+      return null;
+    }
+
+    const clientDeviceId = await getLocalDeviceId();
+    try {
       if (clientDeviceId) {
         try {
           await apiService.registerDevicePushToken(token, clientDeviceId);
         } catch {
+          // Per-device endpoint needs E2E keys registered first; fall back to
+          // the legacy user-level token so pushes still land.
           await apiService.registerDeviceToken(token, clientDeviceId);
         }
       } else {
         await apiService.registerDeviceToken(token);
       }
+      pushProcessLog('token_registered', {
+        hasDeviceId: !!clientDeviceId,
+        tokenSuffix: token.slice(-6),
+      });
+    } catch (e: any) {
+      pushErrorLog('token_upload_failed', { message: e?.message || String(e) });
+      return null;
     }
+
     return token;
-  } catch {
+  } catch (e: any) {
+    pushErrorLog('register_failed', { message: e?.message || String(e) });
     return null;
   }
+}
+
+/**
+ * Registration can lose a race with E2E device-key setup on first login, and a
+ * token can be rotated by the OS. Retry with backoff and again on foreground.
+ */
+export function startPushRegistrationLoop(): () => void {
+  let cancelled = false;
+  let attempt = 0;
+
+  const tryRegister = async () => {
+    if (cancelled) return;
+    const token = await registerForPushNotificationsAsync();
+    if (token || cancelled) return;
+    attempt += 1;
+    if (attempt > 4) {
+      pushErrorLog('registration_gave_up', { attempts: attempt });
+      return;
+    }
+    const delay = 3000 * 2 ** (attempt - 1);
+    pushProcessLog('registration_retry', { attempt, delayMs: delay });
+    setTimeout(() => void tryRegister(), delay);
+  };
+
+  void tryRegister();
+
+  const sub = AppState.addEventListener('change', (next) => {
+    if (next === 'active') {
+      attempt = 0;
+      void registerForPushNotificationsAsync();
+    }
+  });
+
+  return () => {
+    cancelled = true;
+    sub.remove();
+  };
 }
 
 function parseNavData(raw: Record<string, unknown> | undefined | null): NotificationNavData {
@@ -302,10 +407,23 @@ export function subscribeNotificationResponse(
           const press = EventType?.PRESS ?? 1;
           const actionPress = EventType?.ACTION_PRESS ?? 2;
           const delivered = EventType?.DELIVERED ?? 3;
+
+          const data = parseNavData(
+            (detail?.notification?.data || {}) as Record<string, unknown>
+          );
+
+          // Declining must never route into the call UI.
+          if (type === actionPress && detail?.pressAction?.id === 'decline') {
+            void cancelIncomingCallNotification(data.callId);
+            if (data.callId) {
+              // eslint-disable-next-line @typescript-eslint/no-require-imports
+              const { apiService } = require('./api');
+              apiService.rejectCall(String(data.callId)).catch(() => {});
+            }
+            return;
+          }
+
           if (type === press || type === actionPress || type === delivered) {
-            const data = parseNavData(
-              (detail?.notification?.data || {}) as Record<string, unknown>
-            );
             if (data.type === 'incoming_call' || data.callId) handler(data);
           }
         } catch {

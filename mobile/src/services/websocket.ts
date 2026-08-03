@@ -45,6 +45,7 @@ class SignalRService {
   private answerListeners: SdpHandler[] = [];
   private iceListeners: IceHandler[] = [];
   private groupMembershipListeners: Array<(payload: any) => void> = [];
+  private reconnectedListeners: Array<() => void> = [];
 
   async connect(): Promise<void> {
     if (this.connection?.state === signalR.HubConnectionState.Connected) return;
@@ -183,7 +184,16 @@ class SignalRService {
         this.groupMembershipListeners.forEach((cb) => cb(payload));
       });
 
-      this.connection.onreconnected(() => this.startHeartbeat());
+      this.connection.onreconnected(() => {
+        this.startHeartbeat();
+        this.reconnectedListeners.forEach((cb) => {
+          try {
+            cb();
+          } catch {
+            /* one bad listener must not block the others */
+          }
+        });
+      });
       try {
         await this.connection.start();
         this.startHeartbeat();
@@ -383,25 +393,53 @@ class SignalRService {
     }
   }
 
-  async sendCallReady(callId: string) {
-    await this.connect();
-    if (this.connection?.state === signalR.HubConnectionState.Connected) {
-      await this.connection.invoke('CallReady', callId);
+  /**
+   * Call signaling must never fail silently — a dropped offer/answer/ICE strands
+   * the peer in "connecting" forever with no way to recover. Retries across a
+   * reconnect window, then throws so the caller can surface or re-queue it.
+   */
+  private async invokeSignaling(
+    method: string,
+    args: unknown[],
+    attempts = 5,
+    baseDelayMs = 400
+  ): Promise<void> {
+    let lastError = 'unknown';
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        await this.connect();
+        if (this.connection?.state === signalR.HubConnectionState.Connected) {
+          await this.connection.invoke(method, ...args);
+          return;
+        }
+        lastError = `hub not connected (state=${this.connection?.state ?? 'null'})`;
+      } catch (e: any) {
+        lastError = e?.message || String(e);
+      }
+      if (attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * 2 ** attempt));
+      }
     }
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { callErrorLog } = require('../crypto/callProcessLog');
+      callErrorLog('signaling_send_failed', { method, attempts, message: lastError });
+    } catch {
+      /* diagnostics optional */
+    }
+    throw new Error(`Signaling ${method} failed: ${lastError}`);
+  }
+
+  async sendCallReady(callId: string) {
+    await this.invokeSignaling('CallReady', [callId]);
   }
 
   async sendOffer(callId: string, sdp: string) {
-    await this.connect();
-    if (this.connection?.state === signalR.HubConnectionState.Connected) {
-      await this.connection.invoke('SendOffer', callId, sdp);
-    }
+    await this.invokeSignaling('SendOffer', [callId, sdp]);
   }
 
   async sendAnswer(callId: string, sdp: string) {
-    await this.connect();
-    if (this.connection?.state === signalR.HubConnectionState.Connected) {
-      await this.connection.invoke('SendAnswer', callId, sdp);
-    }
+    await this.invokeSignaling('SendAnswer', [callId, sdp]);
   }
 
   async sendIceCandidate(
@@ -410,16 +448,26 @@ class SignalRService {
     sdpMid?: string | null,
     sdpMLineIndex?: number | null
   ) {
-    await this.connect();
-    if (this.connection?.state === signalR.HubConnectionState.Connected) {
-      await this.connection.invoke(
-        'SendIceCandidate',
-        callId,
-        candidate,
-        sdpMid ?? null,
-        sdpMLineIndex ?? null
-      );
-    }
+    // Candidates trickle continuously; fail fast rather than piling up backoff.
+    await this.invokeSignaling(
+      'SendIceCandidate',
+      [callId, candidate, sdpMid ?? null, sdpMLineIndex ?? null],
+      3,
+      250
+    );
+  }
+
+  /** True when the hub is live — used to gate call setup before creating an offer. */
+  isConnected(): boolean {
+    return this.connection?.state === signalR.HubConnectionState.Connected;
+  }
+
+  /** Fires whenever the hub reconnects, so in-flight calls can re-signal. */
+  onReconnected(cb: () => void) {
+    this.reconnectedListeners.push(cb);
+    return () => {
+      this.reconnectedListeners = this.reconnectedListeners.filter((x) => x !== cb);
+    };
   }
 
   onCallIncoming(cb: CallHandler) {

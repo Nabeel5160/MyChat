@@ -30,6 +30,7 @@
     },
     "android": {
       "package": "com.quickchat.app",
+      "googleServicesFile": "./google-services.json",
       "label": "DailyChat",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
@@ -53,7 +54,9 @@
         "USE_FULL_SCREEN_INTENT",
         "android.permission.USE_FULL_SCREEN_INTENT",
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_PHONE_CALL"
+        "FOREGROUND_SERVICE_PHONE_CALL",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
       ],
       "useNextNotificationsApi": true
     },

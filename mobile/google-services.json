@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "711644275195",
+    "project_id": "dailychat-47744",
+    "storage_bucket": "dailychat-47744.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:711644275195:android:203524f808ff238078eb5e",
+        "android_client_info": {
+          "package_name": "com.DailyChat.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAJX0EktYgXLa4hQdW9em_hU6n-IUl_Vc4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:711644275195:android:af31a77432c12e4378eb5e",
+        "android_client_info": {
+          "package_name": "com.quickchat.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAJX0EktYgXLa4hQdW9em_hU6n-IUl_Vc4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

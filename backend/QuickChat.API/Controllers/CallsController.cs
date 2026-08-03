@@ -44,7 +44,7 @@ public class CallsController : ControllerBase
         Guid.Parse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? Guid.Empty.ToString());
 
     [HttpGet("ice-servers")]
-    public IActionResult GetIceServers()
+    public async Task<IActionResult> GetIceServers(CancellationToken ct)
     {
         if (_iceServers.RequireTurn && !_iceServers.HasValidTurn)
         {
@@ -56,7 +56,7 @@ public class CallsController : ControllerBase
             });
         }
 
-        var servers = _iceServers.GetIceServers().ToList();
+        var servers = (await _iceServers.GetIceServersAsync(ct)).ToList();
         return Ok(new IceServersResponse
         {
             IceServers = servers,

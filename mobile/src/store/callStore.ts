@@ -98,9 +98,59 @@ let offerSent = false;
 let answerApplied = false;
 /** True while setRemoteDescription + createAnswer is in flight. */
 let answeringInFlight = false;
+/** True while createOffer + sendOffer is in flight. */
+let offerInFlight = false;
+/** Last SDP each side produced — replayed if signaling reconnects mid-setup. */
+let lastLocalOfferSdp: string | null = null;
+let lastLocalAnswerSdp: string | null = null;
+/** Last remote offer applied — distinguishes a true duplicate from an ICE restart. */
+let lastRemoteOfferSdp: string | null = null;
 /** bindSignaling generation — supersede prior registrations to avoid double delivery. */
 let bindGeneration = 0;
 let signalingUnsubs: Array<() => void> = [];
+/** Promote connecting → active if media is up but ICE callback never fired. */
+let connectingWatchdog: ReturnType<typeof setTimeout> | null = null;
+let connectingFailWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+function clearConnectingWatchdogs() {
+  if (connectingWatchdog) {
+    clearTimeout(connectingWatchdog);
+    connectingWatchdog = null;
+  }
+  if (connectingFailWatchdog) {
+    clearTimeout(connectingFailWatchdog);
+    connectingFailWatchdog = null;
+  }
+}
+
+function scheduleConnectingWatchdogs(set: (p: Partial<CallStore>) => void) {
+  clearConnectingWatchdogs();
+  connectingWatchdog = setTimeout(() => {
+    connectingWatchdog = null;
+    const st = useCallStore.getState();
+    if (st.phase !== 'connecting') return;
+    const hasRemoteAudio = !!st.remoteStream?.getAudioTracks?.()?.some(
+      (t: any) => t.readyState === 'live' || t.enabled !== false
+    );
+    if (hasRemoteAudio) {
+      stopAllCallSounds();
+      session?.ensureLocalAudioEnabled(st.muted);
+      callProcessLog('call_active_via_connecting_watchdog');
+      set({ phase: 'active', error: null });
+    }
+  }, 4000);
+
+  connectingFailWatchdog = setTimeout(() => {
+    connectingFailWatchdog = null;
+    const st = useCallStore.getState();
+    if (st.phase !== 'connecting') return;
+    callErrorLog('call_connecting_timeout', { callId: st.call?.id });
+    set({
+      error:
+        'Could not connect call media. Check your network and try again.',
+    });
+  }, 15000);
+}
 
 function withSessionMutex<T>(fn: () => Promise<T>): Promise<T> {
   const run = sessionLock.then(fn, fn);
@@ -170,6 +220,7 @@ async function ensureSessionUnlocked(
         hasRemoteAudio &&
         (st.phase === 'connecting' || st.phase === 'outgoing')
       ) {
+        clearConnectingWatchdogs();
         stopAllCallSounds();
         session?.ensureLocalAudioEnabled(st.muted);
         callProcessLog('call_active_via_remote_stream');
@@ -192,6 +243,7 @@ async function ensureSessionUnlocked(
     },
     onConnected: () => {
       const st = useCallStore.getState();
+      clearConnectingWatchdogs();
       stopAllCallSounds();
       session?.ensureLocalAudioEnabled(st.muted);
       session?.logAudioTrackStates('store_on_connected');
@@ -213,7 +265,10 @@ async function ensureSessionUnlocked(
       const restartOffer = session?.consumeRestartOffer();
       if (restartOffer?.sdp && state.isCaller && state.call?.id) {
         callProcessLog('sending_ice_restart_offer');
-        wsService.sendOffer(state.call.id, restartOffer.sdp).catch(() => {});
+        lastLocalOfferSdp = restartOffer.sdp;
+        wsService.sendOffer(state.call.id, restartOffer.sdp).catch((e: any) => {
+          callErrorLog('ice_restart_offer_send_failed', { message: e?.message });
+        });
         return;
       }
       callErrorLog('call_ice_failed_end', { reason });
@@ -246,29 +301,64 @@ async function flushPendingCandidates() {
 
 async function tryCreateOffer(set: (p: Partial<CallStore>) => void) {
   const state = useCallStore.getState();
-  if (!state.isCaller || !state.call || offerSent) return;
+  if (!state.isCaller || !state.call || offerSent || offerInFlight) return;
   if (!callAccepted || !calleeReady) {
     callProcessLog('offer_wait', { callAccepted, calleeReady });
     return;
   }
+  offerInFlight = true;
   try {
     stopAllCallSounds();
     const s = await ensureSession(state.call.type === 'Video', set);
     const offer = await s.createOffer();
     s.ensureLocalAudioEnabled(useCallStore.getState().muted);
-    offerSent = true;
+    lastLocalOfferSdp = offer.sdp;
+    // Only mark as sent once signaling confirms delivery — a dropped offer must
+    // stay retryable, otherwise the callee waits in "connecting" forever.
     await wsService.sendOffer(state.call.id, offer.sdp);
+    offerSent = true;
     callProcessLog('offer_sent', { callId: state.call.id });
   } catch (e: any) {
+    offerSent = false;
     callErrorLog('offer_failed', { message: e?.message });
     useCallStore.setState({ error: e?.message || 'WebRTC failed' });
     await useCallStore.getState().end();
+  } finally {
+    offerInFlight = false;
+  }
+}
+
+/** Re-send whatever SDP this side already produced after a signaling reconnect. */
+async function resignalAfterReconnect() {
+  const state = useCallStore.getState();
+  const callId = state.call?.id;
+  if (!callId) return;
+  if (state.phase !== 'connecting' && state.phase !== 'outgoing' && state.phase !== 'active') {
+    return;
+  }
+  try {
+    if (state.isCaller) {
+      if (lastLocalOfferSdp) {
+        await wsService.sendOffer(callId, lastLocalOfferSdp);
+        offerSent = true;
+        callProcessLog('resignal_offer', { callId });
+      }
+    } else {
+      await wsService.sendCallReady(callId);
+      if (lastLocalAnswerSdp) {
+        await wsService.sendAnswer(callId, lastLocalAnswerSdp);
+        callProcessLog('resignal_answer', { callId });
+      }
+    }
+  } catch (e: any) {
+    callErrorLog('resignal_failed', { callId, message: e?.message });
   }
 }
 
 /**
- * Idempotent remote-offer apply. Duplicate ReceiveOffer while PC is stable /
- * answer already applied / answering in-flight is ignored — never end() for that.
+ * Idempotent remote-offer apply. A byte-identical re-delivery is ignored, but a
+ * *different* offer is a renegotiation (ICE restart) and must be answered — that
+ * is the only way a call recovers from an ICE failure.
  */
 async function applyRemoteOffer(
   callId: string,
@@ -277,44 +367,42 @@ async function applyRemoteOffer(
 ): Promise<void> {
   if (useCallStore.getState().call?.id !== callId) return;
 
-  if (answerApplied || answeringInFlight) {
-    callProcessLog('offer_ignored_duplicate', {
-      callId,
-      answerApplied,
-      answeringInFlight,
-    });
+  const isRenegotiation = !!lastRemoteOfferSdp && lastRemoteOfferSdp !== sdp;
+
+  if (lastRemoteOfferSdp === sdp) {
+    callProcessLog('offer_ignored_duplicate', { callId, reason: 'identical_sdp' });
     return;
   }
 
-  const earlySig = session?.pc?.signalingState;
-  if (remoteDescSet && earlySig === 'stable') {
-    callProcessLog('offer_ignored_stable', { callId, signalingState: earlySig });
-    answerApplied = true;
+  if (answeringInFlight) {
+    // Queue instead of dropping — the newer offer supersedes once we settle.
+    pendingOffer = { callId, sdp };
+    callProcessLog('offer_queued_while_answering', { callId });
     return;
+  }
+
+  if (answerApplied && !isRenegotiation) {
+    callProcessLog('offer_ignored_duplicate', { callId, answerApplied });
+    return;
+  }
+
+  if (isRenegotiation) {
+    callProcessLog('offer_renegotiation', { callId });
   }
 
   answeringInFlight = true;
   try {
     await withSessionMutex(async () => {
-      if (answerApplied) {
-        callProcessLog('offer_ignored_duplicate', { callId, reason: 'answer_applied' });
-        return;
-      }
-      const sig = session?.pc?.signalingState;
-      if (remoteDescSet && sig === 'stable') {
-        callProcessLog('offer_ignored_stable', { callId, signalingState: sig });
-        answerApplied = true;
-        return;
-      }
-
       try {
         const video = useCallStore.getState().call?.type === 'Video';
         await ensureSessionUnlocked(!!video, set);
         await session!.setRemoteDescription(sdp, 'offer');
+        lastRemoteOfferSdp = sdp;
         remoteDescSet = true;
         await flushPendingCandidates();
         const answer = await session!.createAnswer();
         session!.ensureLocalAudioEnabled(useCallStore.getState().muted);
+        lastLocalAnswerSdp = answer.sdp;
         await wsService.sendAnswer(callId, answer.sdp);
         answerApplied = true;
         callProcessLog('answer_sent', { callId });
@@ -335,6 +423,11 @@ async function applyRemoteOffer(
   } finally {
     answeringInFlight = false;
   }
+
+  // A renegotiation that arrived mid-answer was parked — apply it now.
+  if (pendingOffer?.callId === callId) {
+    await handlePendingOffer(set);
+  }
 }
 
 async function handlePendingOffer(set: (p: Partial<CallStore>) => void) {
@@ -346,6 +439,7 @@ async function handlePendingOffer(set: (p: Partial<CallStore>) => void) {
 }
 
 function cleanupMedia() {
+  clearConnectingWatchdogs();
   stopAllCallSounds();
   session?.close();
   session = null;
@@ -355,8 +449,12 @@ function cleanupMedia() {
   calleeReady = false;
   callAccepted = false;
   offerSent = false;
+  offerInFlight = false;
   answerApplied = false;
   answeringInFlight = false;
+  lastLocalOfferSdp = null;
+  lastLocalAnswerSdp = null;
+  lastRemoteOfferSdp = null;
 }
 
 export const useCallStore = create<CallStore>((set, get) => ({
@@ -445,6 +543,7 @@ export const useCallStore = create<CallStore>((set, get) => ({
     }
     try {
       set({ phase: 'connecting', error: null });
+      scheduleConnectingWatchdogs(set);
       callProcessLog('accept_begin', { callId: call.id });
       stopAllCallSounds();
       await apiService.acceptCall(call.id);
@@ -544,6 +643,7 @@ export const useCallStore = create<CallStore>((set, get) => ({
         callAccepted = true;
         stopAllCallSounds();
         set({ call, phase: 'connecting' });
+        scheduleConnectingWatchdogs(set);
         callProcessLog('call_accepted', { callId: call.id, isCaller: state.isCaller });
 
         if (state.isCaller) {
@@ -585,15 +685,8 @@ export const useCallStore = create<CallStore>((set, get) => ({
           signalingState: session?.pc?.signalingState,
         });
 
-        if (answerApplied || answeringInFlight) {
-          callProcessLog('offer_ignored_duplicate', {
-            callId,
-            answerApplied,
-            answeringInFlight,
-          });
-          return;
-        }
-
+        // Deduplication lives in applyRemoteOffer so ICE-restart re-offers
+        // still get answered instead of being dropped here.
         if (!session) {
           pendingOffer = { callId, sdp };
           callProcessLog('offer_queued');
@@ -628,6 +721,9 @@ export const useCallStore = create<CallStore>((set, get) => ({
           return;
         }
         await session?.addIceCandidate(candidate, sdpMid, sdpMLineIndex);
+      }),
+      wsService.onReconnected(() => {
+        void resignalAfterReconnect();
       }),
     ];
 

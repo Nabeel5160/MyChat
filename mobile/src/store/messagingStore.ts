@@ -687,7 +687,10 @@ interface MessagingStore {
   messages: { [conversationId: string]: Message[] };
   contacts: Contact[];
   currentConversation: Conversation | null;
+  /** Shared flag for contact mutations; lists and threads use the flags below. */
   isLoading: boolean;
+  conversationsLoading: boolean;
+  messagesLoading: boolean;
   error: string | null;
 
   fetchConversations: () => Promise<void>;
@@ -711,10 +714,12 @@ export const useMessagingStore = create<MessagingStore>((set, get) => ({
   contacts: [],
   currentConversation: null,
   isLoading: false,
+  conversationsLoading: false,
+  messagesLoading: false,
   error: null,
 
   fetchConversations: async () => {
-    set({ isLoading: true, error: null });
+    set({ conversationsLoading: true, error: null });
     try {
       await loadConversationPreviews();
       const response = await apiService.getConversations();
@@ -728,19 +733,19 @@ export const useMessagingStore = create<MessagingStore>((set, get) => ({
             c.lastMessage !== list[i]?.lastMessage && !isServerLockedPreview(c.lastMessage)
         ).length,
       });
-      set({ isLoading: false, conversations: overlaid });
+      set({ conversationsLoading: false, conversations: overlaid });
       // Background: decrypt latest message for still-placeholder previews (home without opening chat).
       void hydrateLockedListPreviews(get, set as any);
     } catch (error: any) {
       set({
-        isLoading: false,
+        conversationsLoading: false,
         error: error.response?.data?.message || error.message || 'Failed to fetch conversations',
       });
     }
   },
 
   fetchConversationMessages: async (conversationId: string) => {
-    set({ isLoading: true, error: null });
+    set({ messagesLoading: true, error: null });
     try {
       const response = await apiService.getConversationMessages(conversationId);
       const raw = (response.data?.messages || response.data || []).map(normalizeMessage);
@@ -751,7 +756,7 @@ export const useMessagingStore = create<MessagingStore>((set, get) => ({
       const latest = [...messages].reverse().find((m) => messageLooksDecrypted(m));
       if (latest) rememberConversationPreview(conversationId, latest);
       set((state) => ({
-        isLoading: false,
+        messagesLoading: false,
         messages: { ...state.messages, [conversationId]: messages },
         conversations: state.conversations.map((c) => {
           if (c.id !== conversationId) return c;
@@ -768,7 +773,7 @@ export const useMessagingStore = create<MessagingStore>((set, get) => ({
       }));
     } catch (error: any) {
       set({
-        isLoading: false,
+        messagesLoading: false,
         error: error.response?.data?.message || error.message || 'Failed to fetch messages',
       });
     }

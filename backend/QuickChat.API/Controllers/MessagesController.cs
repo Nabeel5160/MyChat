@@ -261,23 +261,12 @@ public class MessagesController : ControllerBase
     }
 
     /// <summary>Push bodies are always opaque labels — never Content (plaintext or ciphertext).</summary>
-    private static string BuildOpaquePushBody(MessageDto dto, EncryptionMode mode)
+    private static string BuildOpaquePushBody(MessageDto dto, EncryptionMode _mode)
     {
         var media = dto.MediaType ?? "None";
         var isMedia = !media.Equals("None", StringComparison.OrdinalIgnoreCase);
 
-        if (dto.IsEncrypted || mode == EncryptionMode.E2E)
-        {
-            if (!isMedia) return "Encrypted message";
-            return media.ToLowerInvariant() switch
-            {
-                "image" => "Encrypted photo",
-                "voice" => "Encrypted voice message",
-                "file" => "Encrypted file",
-                _ => $"Encrypted {media.ToLowerInvariant()}"
-            };
-        }
-
+        // Same friendly labels for E2E and plaintext — no message content ever.
         if (!isMedia) return "New message";
         return media.ToLowerInvariant() switch
         {

@@ -102,6 +102,10 @@ const ActiveCallScreen: React.FC = () => {
   } = useCallStore();
   const [elapsed, setElapsed] = useState(0);
   const [dots, setDots] = useState('');
+  /** Caller-only: after brief dialing, show Ringing while ringback plays. */
+  const [outgoingRinging, setOutgoingRinging] = useState(false);
+  /** Video-only clone for PiP — avoids binding mic track to RTCView. */
+  const [localVideoOnlyUrl, setLocalVideoOnlyUrl] = useState<string | null>(null);
   const RTCView = getRTCView();
   const isVideo = call?.type === 'Video';
   const peerName =
@@ -119,12 +123,19 @@ const ActiveCallScreen: React.FC = () => {
     };
   }, []);
 
-  // Outgoing ringback while waiting for peer to answer
+  // Outgoing: Calling → Ringing (~1s) while waiting for peer to answer
   useEffect(() => {
     if (phase === 'outgoing' && isCaller) {
+      setOutgoingRinging(false);
       startOutgoingRingback();
-      return () => stopOutgoingRingback();
+      const t = setTimeout(() => setOutgoingRinging(true), 1000);
+      return () => {
+        clearTimeout(t);
+        stopOutgoingRingback();
+        setOutgoingRinging(false);
+      };
     }
+    setOutgoingRinging(false);
     stopOutgoingRingback();
     return undefined;
   }, [phase, isCaller]);
@@ -156,12 +167,49 @@ const ActiveCallScreen: React.FC = () => {
     return () => clearInterval(t);
   }, [phase]);
 
+  // Local PiP: video tracks only (no mic) so preview cannot feed acoustic loop.
+  useEffect(() => {
+    if (!isVideo || !localStream || cameraOff) {
+      setLocalVideoOnlyUrl(null);
+      return;
+    }
+    let clone: any = null;
+    try {
+      const videoTracks = localStream.getVideoTracks?.() || [];
+      if (!videoTracks.length) {
+        setLocalVideoOnlyUrl(null);
+        return;
+      }
+      // Prefer native MediaStream constructor from the track's stream when available.
+      const MS = (localStream as any).constructor;
+      if (typeof MS === 'function') {
+        clone = new MS(videoTracks);
+      } else if (typeof (global as any).MediaStream === 'function') {
+        clone = new (global as any).MediaStream(videoTracks);
+      }
+      if (clone?.toURL) {
+        setLocalVideoOnlyUrl(clone.toURL());
+      } else {
+        // Fallback: full local stream URL if clone unavailable
+        setLocalVideoOnlyUrl(localStream.toURL?.() ?? null);
+      }
+    } catch {
+      setLocalVideoOnlyUrl(localStream.toURL?.() ?? null);
+    }
+    return () => {
+      // Do not stop tracks — they belong to localStream for WebRTC.
+      setLocalVideoOnlyUrl(null);
+    };
+  }, [isVideo, localStream, cameraOff]);
+
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const ss = String(elapsed % 60).padStart(2, '0');
 
   const statusLabel =
     phase === 'outgoing'
-      ? `Ringing${dots}`
+      ? outgoingRinging
+        ? `Ringing${dots}`
+        : `Calling${dots}`
       : phase === 'connecting'
         ? `Connecting${dots}`
         : phase === 'active'
@@ -237,10 +285,10 @@ const ActiveCallScreen: React.FC = () => {
         </View>
       ) : null}
 
-      {isVideo && RTCView && localStream && !cameraOff ? (
+      {isVideo && RTCView && localVideoOnlyUrl && !cameraOff ? (
         <View style={styles.localWrap}>
           <RTCView
-            streamURL={localStream.toURL()}
+            streamURL={localVideoOnlyUrl}
             style={styles.localVideo}
             objectFit="cover"
             mirror

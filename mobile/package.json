@@ -15,6 +15,7 @@
     "build:preview:ios": "eas build --profile preview --platform ios",
     "build:production:android": "eas build --profile production --platform android",
     "build:production:ios": "eas build --profile production --platform ios",
+    "fcm:upload": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/upload-fcm-to-eas.ps1",
     "test:crypto": "npx --yes tsx scripts/crypto-loop6-selftest.mts"
   },
   "dependencies": {

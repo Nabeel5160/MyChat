@@ -2,7 +2,7 @@
  * WebRTC wrapper. Requires EAS Dev Client — not Expo Go.
  * Never auto-loads native WebRTC in Expo Go (that crashes the app).
  */
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 import { isExpoGo } from './expoGo';
 import { callProcessLog, callErrorLog } from '../crypto/callProcessLog';
 import { stopAllCallSounds } from './callRingtone';
@@ -62,21 +62,51 @@ export function getWebRtcUnavailableReason(): string {
   );
 }
 
+/**
+ * Fails closed: without a real microphone grant the call connects but carries
+ * silence, which is indistinguishable from a broken call to the user.
+ */
 export async function requestCallPermissions(video: boolean): Promise<boolean> {
+  if (Platform.OS === 'android') {
+    try {
+      const wanted = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+      if (video) wanted.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+      const result = await PermissionsAndroid.requestMultiple(wanted);
+      const denied = wanted.filter(
+        (p) => result[p] !== PermissionsAndroid.RESULTS.GRANTED
+      );
+      if (denied.length) {
+        callErrorLog('call_permission_denied', { denied });
+        return false;
+      }
+      return true;
+    } catch (e: any) {
+      callErrorLog('call_permission_check_failed', { message: e?.message });
+      return false;
+    }
+  }
+
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Audio } = require('expo-av');
     const audio = await Audio.requestPermissionsAsync();
-    if (!audio.granted) return false;
+    if (!audio.granted) {
+      callErrorLog('call_permission_denied', { denied: ['microphone'] });
+      return false;
+    }
     if (video) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const ImagePicker = require('expo-image-picker');
       const cam = await ImagePicker.requestCameraPermissionsAsync();
-      if (!cam.granted) return false;
+      if (!cam.granted) {
+        callErrorLog('call_permission_denied', { denied: ['camera'] });
+        return false;
+      }
     }
     return true;
-  } catch {
-    return true;
+  } catch (e: any) {
+    callErrorLog('call_permission_check_failed', { message: e?.message });
+    return false;
   }
 }
 
@@ -111,37 +141,38 @@ function trackSnapshot(track: any) {
   };
 }
 
-/** Communication audio mode so WebRTC is not fighting voice-note recording mode. */
+/**
+ * Communication audio mode.
+ *
+ * InCallManager owns the audio session on both platforms. Configuring expo-av
+ * here too makes the two libraries fight over focus/routing and weakens AEC
+ * (silent call or whistle/feedback).
+ */
 export async function enterCallAudioMode(speaker = false, video = false): Promise<void> {
   // Always kill ringback/ringtone/vibration before any media path.
   stopAllCallSounds();
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { Audio } = require('expo-av');
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: true,
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: !speaker,
-      interruptionModeIOS: 1,
-      interruptionModeAndroid: 1,
-    });
-    callProcessLog('audio_mode_call', { speaker, video });
-  } catch (e: any) {
-    callErrorLog('audio_mode_call_failed', { message: e?.message });
-  }
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const InCallManager = require('react-native-incall-manager').default;
+    // Always use communication `audio` mode (better AEC than `video` media mode).
+    // auto:false — we set speaker/earpiece explicitly; auto routing fights AEC.
     // Never pass a non-empty ringback here — media + ringback = dual noise / echo.
-    InCallManager.start({ media: video ? 'video' : 'audio', auto: true, ringback: '' });
+    InCallManager.start({ media: 'audio', auto: false, ringback: '' });
     InCallManager.setForceSpeakerphoneOn(speaker);
     InCallManager.setSpeakerphoneOn(speaker);
-    callProcessLog('incall_manager_start', { speaker, video, media: video ? 'video' : 'audio' });
+    callProcessLog('incall_manager_start', {
+      speaker,
+      video,
+      media: 'audio',
+      auto: false,
+    });
   } catch (e: any) {
-    callProcessLog('incall_manager_unavailable', { message: e?.message || String(e) });
+    // On Android this is fatal for audio routing, not a nicety — surface it.
+    callErrorLog('incall_manager_unavailable', {
+      message: e?.message || String(e),
+      platform: Platform.OS,
+    });
   }
 }
 
@@ -176,20 +207,22 @@ export async function exitCallAudioMode(): Promise<void> {
  */
 export function setCallSpeaker(on: boolean) {
   stopAllCallSounds();
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { Audio } = require('expo-av');
-    void Audio.setAudioModeAsync({
-      allowsRecordingIOS: true,
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: !on,
-      interruptionModeIOS: 1,
-      interruptionModeAndroid: 1,
-    });
-  } catch {
-    /* ignore */
+  if (Platform.OS !== 'android') {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { Audio } = require('expo-av');
+      void Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: true,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: !on,
+        interruptionModeIOS: 1,
+        interruptionModeAndroid: 1,
+      });
+    } catch {
+      /* ignore */
+    }
   }
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -213,6 +246,11 @@ export class WebRtcSession {
   private iceFailedFired = false;
   private iceRestartAttempted = false;
   private connectedFired = false;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private lastBytesSent = 0;
+  private lastBytesReceived = 0;
+  private silentSamples = 0;
+  private silenceReported = false;
 
   constructor(
     private iceServers: IceServer[],
@@ -269,6 +307,18 @@ export class WebRtcSession {
     // Explicitly enable outbound audio — RN WebRTC can leave tracks muted/disabled.
     this.localStream.getAudioTracks?.()?.forEach((t: any) => {
       t.enabled = true;
+      try {
+        const settings = typeof t.getSettings === 'function' ? t.getSettings() : null;
+        callProcessLog('local_audio_settings', {
+          echoCancellation: settings?.echoCancellation,
+          noiseSuppression: settings?.noiseSuppression,
+          autoGainControl: settings?.autoGainControl,
+          channelCount: settings?.channelCount,
+          sampleRate: settings?.sampleRate,
+        });
+      } catch {
+        /* getSettings optional */
+      }
     });
 
     callProcessLog('local_stream', {
@@ -324,6 +374,7 @@ export class WebRtcSession {
         t.enabled = true;
       });
       this.logAudioTrackStates('connected');
+      this.startAudioStatsMonitor();
       this.onConnected?.();
     };
 
@@ -403,6 +454,82 @@ export class WebRtcSession {
     return this.localStream;
   }
 
+  /**
+   * Samples RTP counters so a silent call is diagnosable: bytes moving in one
+   * direction only points at the peer's mic or routing, none in either points
+   * at the transport.
+   */
+  private startAudioStatsMonitor() {
+    if (this.statsTimer || !this.pc?.getStats) return;
+    this.statsTimer = setInterval(async () => {
+      try {
+        const report = await this.pc?.getStats();
+        if (!report) return;
+        let bytesSent = 0;
+        let bytesReceived = 0;
+        let audioLevel: number | undefined;
+        let selectedCandidatePair: string | undefined;
+
+        report.forEach((stat: any) => {
+          if (stat.kind === 'audio' || stat.mediaType === 'audio') {
+            if (stat.type === 'outbound-rtp') bytesSent += stat.bytesSent || 0;
+            if (stat.type === 'inbound-rtp') bytesReceived += stat.bytesReceived || 0;
+          }
+          if (stat.type === 'media-source' && stat.audioLevel != null) {
+            audioLevel = stat.audioLevel;
+          }
+          if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.nominated) {
+            selectedCandidatePair = `${stat.localCandidateId}->${stat.remoteCandidateId}`;
+          }
+        });
+
+        const sentDelta = bytesSent - this.lastBytesSent;
+        const recvDelta = bytesReceived - this.lastBytesReceived;
+        this.lastBytesSent = bytesSent;
+        this.lastBytesReceived = bytesReceived;
+
+        callProcessLog('audio_flow', {
+          sentDelta,
+          recvDelta,
+          audioLevel,
+          selectedCandidatePair,
+        });
+
+        if (sentDelta <= 0 || recvDelta <= 0) {
+          this.silentSamples += 1;
+        } else {
+          this.silentSamples = 0;
+        }
+
+        // ~12s of one-way or dead audio on an otherwise connected call.
+        if (this.silentSamples >= 4 && !this.silenceReported) {
+          this.silenceReported = true;
+          callErrorLog('audio_silent', {
+            sentDelta,
+            recvDelta,
+            direction:
+              sentDelta <= 0 && recvDelta <= 0
+                ? 'none'
+                : sentDelta <= 0
+                  ? 'not_sending'
+                  : 'not_receiving',
+            localAudio: this.localStream?.getAudioTracks?.()?.map(trackSnapshot) || [],
+            remoteAudio: this.remoteStream?.getAudioTracks?.()?.map(trackSnapshot) || [],
+          });
+        }
+      } catch {
+        /* stats are best-effort */
+      }
+    }, 3000);
+  }
+
+  private stopAudioStatsMonitor() {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+  }
+
   /** If ICE restart produced a new offer, return it once for signaling. */
   consumeRestartOffer(): any | null {
     const o = (this as any)._pendingRestartOffer;
@@ -475,6 +602,7 @@ export class WebRtcSession {
   }
 
   close() {
+    this.stopAudioStatsMonitor();
     try {
       this.localStream?.getTracks?.()?.forEach((t: any) => t.stop());
     } catch {}

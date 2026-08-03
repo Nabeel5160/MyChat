@@ -14,7 +14,7 @@ export type ProcessLogEntry = {
   detail?: Record<string, unknown>;
 };
 
-export type DiagnosticsModule = 'dm' | 'group' | 'call' | 'voice' | 'status';
+export type DiagnosticsModule = 'dm' | 'group' | 'call' | 'voice' | 'status' | 'push';
 
 export type ProcessLogger = {
   processLog: (event: string, detail?: Record<string, unknown>) => void;
@@ -57,23 +57,28 @@ export function createProcessLogger(opts: FactoryOpts): ProcessLogger {
     }
   }
 
-  function schedulePersist() {
+  function schedulePersist(immediate = false) {
     if (flushTimer) clearTimeout(flushTimer);
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      persistChain = persistChain
-        .then(async () => {
-          try {
-            await AsyncStorage.setItem(
-              opts.storageKey,
-              JSON.stringify(memory.slice(-maxLines))
-            );
-          } catch {
-            /* ignore */
-          }
-        })
-        .catch(() => {});
-    }, 250);
+    flushTimer = setTimeout(
+      () => {
+        flushTimer = null;
+        persistChain = persistChain
+          .then(async () => {
+            try {
+              await AsyncStorage.setItem(
+                opts.storageKey,
+                JSON.stringify(memory.slice(-maxLines))
+              );
+            } catch {
+              /* ignore */
+            }
+          })
+          .catch(() => {});
+      },
+      // Process logs fire many times per decrypt; coalescing them keeps
+      // AsyncStorage off the hot path. Errors are worth writing promptly.
+      immediate ? 100 : 1500
+    );
   }
 
   function formatLine(entry: ProcessLogEntry): string {
@@ -95,18 +100,21 @@ export function createProcessLogger(opts: FactoryOpts): ProcessLogger {
       event,
       detail,
     };
+    const isError = level === 'error';
     void ensureLoaded().then(() => {
       memory = [...memory, entry].slice(-maxLines);
-      schedulePersist();
+      schedulePersist(isError);
     });
     memory = [...memory, entry].slice(-maxLines);
 
-    const line = formatLine(entry);
-    if (level === 'error') {
+    // Console I/O over the Metro bridge is one of the largest JS-thread costs in
+    // dev and buys nothing in release, where these events go to the dashboard.
+    if (isError) {
+      const line = formatLine(entry);
       if (opts.formatErrorConsole) opts.formatErrorConsole(line, entry);
       else console.error(line);
-    } else {
-      console.log(line);
+    } else if (__DEV__) {
+      console.log(formatLine(entry));
     }
 
     enqueueDiagnosticEvent(opts.module, entry);

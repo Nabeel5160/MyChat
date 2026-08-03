@@ -330,10 +330,10 @@ public class MessagingService : IMessagingService
         {
             preview = mediaType switch
             {
-                MediaType.Image => "🔒 Photo",
-                MediaType.Voice => "🔒 Voice message",
-                MediaType.File => "🔒 File",
-                _ => "🔒 Encrypted message"
+                MediaType.Image => "Photo",
+                MediaType.Voice => "Voice message",
+                MediaType.File => "File",
+                _ => "New message"
             };
         }
         else

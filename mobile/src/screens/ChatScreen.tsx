@@ -95,18 +95,17 @@ const ChatScreen: React.FC = () => {
   const soundRef = useRef<Audio.Sound | null>(null);
   const pulse = useSharedValue(1);
 
-  const { user, token } = useAuthStore();
-  const {
-    messages,
-    isLoading,
-    fetchConversationMessages,
-    sendMessage,
-    deleteMessage,
-    setCurrentConversation,
-    addMessageToConversation,
-    upsertMessage,
-    updateMessageStatus,
-  } = useMessagingStore();
+  const user = useAuthStore((s) => s.user);
+  const token = useAuthStore((s) => s.token);
+  // Selector subscriptions only — reading the whole store re-rendered the thread
+  // on unrelated conversation, contact and presence updates.
+  const messages = useMessagingStore((s) => s.messages);
+  const isLoading = useMessagingStore((s) => s.messagesLoading);
+  const fetchConversationMessages = useMessagingStore((s) => s.fetchConversationMessages);
+  const sendMessage = useMessagingStore((s) => s.sendMessage);
+  const deleteMessage = useMessagingStore((s) => s.deleteMessage);
+  const setCurrentConversation = useMessagingStore((s) => s.setCurrentConversation);
+  const upsertMessage = useMessagingStore((s) => s.upsertMessage);
 
   const isGroup = conversation?.type === 'Group';
   const peer: User | null = conversation
@@ -366,7 +365,8 @@ const ChatScreen: React.FC = () => {
       };
       if (msg.conversationId !== conversationId) return;
       if (msg.senderId === user?.id) return;
-      addMessageToConversation(conversationId, msg);
+      // Ingest happens once globally in App.tsx; this listener only owns the
+      // read receipts that are specific to the chat being viewed.
       wsService.markDelivered(msg.id).catch(() => {});
       apiService.markAsRead(msg.id).catch(() => {});
       wsService.markRead(msg.id).catch(() => {});
@@ -386,12 +386,10 @@ const ChatScreen: React.FC = () => {
       });
     });
 
-    const offDelivered = wsService.onMessageDelivered(({ messageId }) => {
-      updateMessageStatus(messageId, 'Delivered');
-    });
-    const offRead = wsService.onMessageRead(({ messageId }) => {
-      updateMessageStatus(messageId, 'Read');
-    });
+    // Delivered/read ticks are handled globally in App.tsx — a second listener
+    // here ran updateMessageStatus twice for every receipt.
+    const offDelivered = () => {};
+    const offRead = () => {};
     const offTyping = wsService.onUserTyping((event) => {
       if (event.userId === user?.id) return;
       if (event.conversationId && event.conversationId !== conversationId) return;
@@ -474,7 +472,7 @@ const ChatScreen: React.FC = () => {
         status: raw.status || raw.Status || 'Sent',
         createdAt: raw.createdAt || raw.CreatedAt,
       };
-      addMessageToConversation(convId, msg);
+      useMessagingStore.getState().addMessageToConversation(convId, msg);
       const next = {
         id: convId,
         type: 'Direct',

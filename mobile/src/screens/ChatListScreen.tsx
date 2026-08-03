@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -30,16 +30,15 @@ const ChatListScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const [searchQuery, setSearchQuery] = useState('');
-  const {
-    conversations,
-    messages,
-    isLoading,
-    fetchConversations,
-    setCurrentConversation,
-    addMessageToConversation,
-    updateUserPresence,
-  } = useMessagingStore();
-  const { user } = useAuthStore();
+  // Narrow selectors: subscribing to the whole store re-rendered the entire list
+  // on every decrypt, status tick and presence event.
+  const conversations = useMessagingStore((s) => s.conversations);
+  const messages = useMessagingStore((s) => s.messages);
+  const isLoading = useMessagingStore((s) => s.conversationsLoading);
+  const fetchConversations = useMessagingStore((s) => s.fetchConversations);
+  const setCurrentConversation = useMessagingStore((s) => s.setCurrentConversation);
+  const updateUserPresence = useMessagingStore((s) => s.updateUserPresence);
+  const user = useAuthStore((s) => s.user);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -56,33 +55,21 @@ const ChatListScreen: React.FC = () => {
     });
   }, [navigation]);
 
+  // Refetching on every tab focus made switching back to Chats feel laggy;
+  // live updates already arrive over the hub, so a short staleness window is enough.
+  const lastFetchedAt = useRef(0);
   useFocusEffect(
     useCallback(() => {
+      const now = Date.now();
+      if (now - lastFetchedAt.current < 30_000) return;
+      lastFetchedAt.current = now;
       fetchConversations();
-    }, [])
+    }, [fetchConversations])
   );
 
   useEffect(() => {
-    const off = wsService.onMessage((raw) => {
-      const convId = String(raw.conversationId || raw.ConversationId);
-      if (!convId) return;
-      addMessageToConversation(convId, {
-        id: String(raw.id || raw.Id),
-        conversationId: convId,
-        senderId: String(raw.senderId || raw.SenderId),
-        content: raw.content || raw.Content || '',
-        isEncrypted: !!(raw.isEncrypted ?? raw.IsEncrypted),
-        senderDeviceId: raw.senderDeviceId || raw.SenderDeviceId,
-        status: raw.status || raw.Status || 'Sent',
-        createdAt: raw.createdAt || raw.CreatedAt,
-        mediaType: raw.mediaType || raw.MediaType,
-        mediaUrl: raw.mediaUrl || raw.MediaUrl,
-        mimeType: raw.mimeType || raw.MimeType,
-        fileName: raw.fileName || raw.FileName,
-      });
-      // Do not fetchConversations() here — server lastMessage is locked for E2E and
-      // would wipe the client plaintext preview we set after decrypt.
-    });
+    // Inbound messages are ingested once, globally, in App.tsx — subscribing here
+    // too made every inbound message decrypt and store-update twice.
     const offOnline = wsService.onUserOnline(({ userId }) => {
       updateUserPresence(userId, true);
     });
@@ -90,7 +77,6 @@ const ChatListScreen: React.FC = () => {
       updateUserPresence(userId, false, lastSeenAt);
     });
     return () => {
-      off();
       offOnline();
       offOffline();
     };
